@@ -1,5 +1,11 @@
 # shell-dsl
 
+## 0.0.43
+
+### Patch Changes
+
+- 54e57b7: Cooperatively yield during shell control flow so AbortSignal and kill cancellation remain responsive.
+
 ## 0.0.42
 
 ### Patch Changes
