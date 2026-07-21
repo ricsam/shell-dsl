@@ -92,6 +92,8 @@ export class Interpreter {
   private argv0: string;
   private positionalParameters: string[];
   private lastExitCode: number;
+  private checkpointIterations = 0;
+  private checkpointStartedAt = Date.now();
 
   constructor(options: InterpreterOptions) {
     this.fs = options.fs;
@@ -113,7 +115,7 @@ export class Interpreter {
   }
 
   async execute(ast: ASTNode): Promise<ExecResult> {
-    return this.executeStreaming(ast).exit;
+    return this.executeStreaming(ast, { signal: this.activeSignal }).exit;
   }
 
   executeStreaming(ast: ASTNode, options: ShellExecutionOptions = {}): ShellExecution {
@@ -254,6 +256,25 @@ export class Interpreter {
     if (this.activeSignal.aborted) {
       throw this.activeSignal.reason ?? new Error("Shell execution aborted");
     }
+  }
+
+  /**
+   * Promise-heavy shell loops can otherwise monopolize the microtask queue, so
+   * AbortController events and kill timers never get a turn. Check cheaply on
+   * every control-flow boundary and yield to a macrotask only after a bounded
+   * number of iterations or elapsed wall time.
+   */
+  private async controlFlowCheckpoint(): Promise<void> {
+    this.throwIfAborted();
+    this.checkpointIterations++;
+    const now = Date.now();
+    if (this.checkpointIterations < 256 && now - this.checkpointStartedAt < 8) {
+      return;
+    }
+    this.checkpointIterations = 0;
+    this.checkpointStartedAt = now;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    this.throwIfAborted();
   }
 
   private async executeCommand(
@@ -460,6 +481,9 @@ export class Interpreter {
       if (err instanceof BreakException || err instanceof ContinueException || err instanceof ExitException) {
         throw err;
       }
+      if (this.activeSignal.aborted) {
+        throw err;
+      }
       const message = err instanceof Error ? err.message : String(err);
       await stderr.writeText(`${name}: ${message}\n`);
       return 1;
@@ -649,6 +673,9 @@ export class Interpreter {
       return await this.executeNode(ast, stdinSource, stdout, stderr);
     } catch (err) {
       if (err instanceof BreakException || err instanceof ContinueException || err instanceof ExitException) {
+        throw err;
+      }
+      if (this.activeSignal.aborted) {
         throw err;
       }
       const message = err instanceof Error ? err.message : String(err);
@@ -1000,6 +1027,7 @@ export class Interpreter {
     let lastExitCode = 0;
 
     for (const command of commands) {
+      await this.controlFlowCheckpoint();
       lastExitCode = await this.executeNode(command, stdinSource, stdout, stderr);
     }
 
@@ -1085,6 +1113,7 @@ export class Interpreter {
 
     try {
       for (const value of expandedItems) {
+        await this.controlFlowCheckpoint();
         // Set the loop variable
         this.env[node.variable] = value;
 
@@ -1126,6 +1155,7 @@ export class Interpreter {
 
     try {
       while (true) {
+        await this.controlFlowCheckpoint();
         // Check condition
         const conditionCode = await this.executeNode(node.condition, stdinSource, stdout, stderr);
         if (conditionCode !== 0) {
@@ -1170,6 +1200,7 @@ export class Interpreter {
 
     try {
       while (true) {
+        await this.controlFlowCheckpoint();
         // Check condition - loop until condition succeeds
         const conditionCode = await this.executeNode(node.condition, stdinSource, stdout, stderr);
         if (conditionCode === 0) {
@@ -1388,6 +1419,7 @@ export class Interpreter {
       lastExitCode: this.lastExitCode,
     });
     const result = await interpreter.execute(command);
+    this.throwIfAborted();
     return result.stdout.toString("utf-8").replace(/\n+$/, "");
   }
 

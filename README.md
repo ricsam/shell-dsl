@@ -1195,6 +1195,10 @@ bun test
 bun run typecheck
 ```
 
+## Cooperative cancellation
+
+Pass an `AbortSignal` to `session.run(source, { signal })` or call `execution.kill()` to cancel shell control flow. Long-running custom JavaScript commands must observe `ctx.signal` and yield periodically; synchronous custom commands cannot be interrupted in-process.
+
 ## License
 
 MIT
